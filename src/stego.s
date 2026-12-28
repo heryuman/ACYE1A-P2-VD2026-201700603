@@ -1,7 +1,7 @@
 .section .text
 
 .equ MAX_EXTRACT_LEN, 100        // Limite maximo de caracteres exigido por el enunciado
-
+.equ MAX_EXTRACT_SLOTS, 101
 // -----------------------------------------------------------------------------
 // hide_message: solicita un texto ASCII, valida capacidad, lo oculta usando LSB
 //               respetando el padding por fila y guarda en "salida_estego.bmp".
@@ -24,8 +24,28 @@ hide_message:
     add x0, x0, :lo12:stego_msg_buf
     mov x1, #101
     bl read_line
-    mov x19, x0
+    mov x19, x0                  // x19 = longitud leida (sin '\0')
 
+    // Limpiar posibles '\r' (0x0D) o '\n' (0x0A) residuales al final
+    adrp x25, stego_msg_buf
+    add x25, x25, :lo12:stego_msg_buf
+
+.L_hide_trim_loop:
+    cbz x19, .L_hide_trim_done
+    sub x1, x19, #1
+    ldrb w2, [x25, x1]
+    cmp w2, #'\r'
+    beq .L_hide_trim_pop
+    cmp w2, #'\n'
+    bne .L_hide_trim_done
+
+.L_hide_trim_pop:
+    strb wzr, [x25, x1]
+    mov x19, x1
+    b .L_hide_trim_loop
+
+.L_hide_trim_done:
+    // Bits necesarios: (longitud + 1 por '\0') * 8
     add x0, x19, #1
     lsl x0, x0, #3
 
@@ -37,12 +57,20 @@ hide_message:
     add x1, x1, :lo12:bmp_height
     ldr w21, [x1]
 
-    mov w2, #3
-    mul w22, w20, w2
-    umull x3, w22, w21
+    adrp x1, bmp_stride
+    add x1, x1, :lo12:bmp_stride
+    ldr w2, [x1]
+
+    // Capacidad total en bytes de matriz (stride * height) -> bits (* 8)
+    umull x3, w2, w21
+    lsl x3, x3, #3
 
     cmp x0, x3
     bgt .L_hide_err_cap
+
+    // Bytes utiles por fila (width * 3) para controlar el salto de padding
+    mov w2, #3
+    mul w22, w20, w2
 
     adrp x23, bmp_buffer
     add x23, x23, :lo12:bmp_buffer
@@ -55,15 +83,12 @@ hide_message:
     add x0, x0, :lo12:bmp_padding
     ldr w24, [x0]
 
-    adrp x25, stego_msg_buf
-    add x25, x25, :lo12:stego_msg_buf
-
-    mov w26, #0
-    mov x4, #0
+    mov w26, #0                  // contador de bytes utiles en la fila actual
+    mov x4, #0                   // indice del caracter actual (incluye '\0' en x4 == x19)
 
 .L_hide_char_loop:
     ldrb w5, [x25, x4]
-    mov w6, #0
+    mov w6, #0                   // bit 0..7
 
 .L_hide_bit_loop:
     cmp w6, #8
@@ -81,33 +106,32 @@ hide_message:
     cmp x4, #1
     bne .L_hide_skip_log
 
-    sub sp, sp, #48
+    // Marco fijo de 64 bytes (alineado a 16):
+    // [0..7]=x4, [8..15]=x5, [16..23]=x6, [24..31]=x7, [32..39]=x8, [40..47]=x9, [48]=char_buf
+    sub sp, sp, #64
     stp x4, x5, [sp, #0]
     stp x6, x7, [sp, #16]
     stp x8, x9, [sp, #32]
 
-    // Encabezado: Segunda letra: 'o' > 01101111
     cbnz w6, .L_hide_print_byte
     adrp x0, msg_stego_hdr2_pre
     add x0, x0, :lo12:msg_stego_hdr2_pre
     bl print_str
 
-    // Imprimir el caracter (1 byte via write)
-    sub sp, sp, #16
-    ldr x1, [sp, #16]            // x5 (caracter)
-    strb w1, [sp]
+    // Escribir 1 byte del caracter usando el slot fijo [sp, #48]
+    ldr w1, [sp, #8]
+    strb w1, [sp, #48]
     mov x0, #1
-    mov x1, sp
+    add x1, sp, #48
     mov x2, #1
     mov x8, #64
     svc #0
-    add sp, sp, #16
 
     adrp x0, msg_stego_hdr2_mid
     add x0, x0, :lo12:msg_stego_hdr2_mid
     bl print_str
 
-    ldr x0, [sp, #8]             // x5 (caracter)
+    ldr w0, [sp, #8]
     and w0, w0, #0xFF
     bl print_bin8
 
@@ -116,7 +140,7 @@ hide_message:
     bl print_str
 
 .L_hide_print_byte:
-    ldr x0, [sp, #32]            // w8 (byte original)
+    ldr w0, [sp, #32]
     and w0, w0, #0xFF
     bl print_bin8
 
@@ -124,7 +148,7 @@ hide_message:
     add x0, x0, :lo12:msg_stego_arrow
     bl print_str
 
-    ldr x0, [sp, #40]            // w9 (byte nuevo)
+    ldr w0, [sp, #40]
     and w0, w0, #0xFF
     bl print_bin8
 
@@ -133,7 +157,7 @@ hide_message:
     bl print_str
 
     // Separador visual cada 3 bytes (w6 == 2 o w6 == 5)
-    ldr x1, [sp, #16]            // w6
+    ldr w1, [sp, #16]
     cmp w1, #2
     beq .L_hide_print_sep
     cmp w1, #5
@@ -148,7 +172,7 @@ hide_message:
     ldp x8, x9, [sp, #32]
     ldp x6, x7, [sp, #16]
     ldp x4, x5, [sp, #0]
-    add sp, sp, #48
+    add sp, sp, #64
 
 .L_hide_skip_log:
     add w26, w26, #1
@@ -243,7 +267,7 @@ extract_message:
     mov w24, #0
 
 .L_ext_char_loop:
-    cmp w24, #MAX_EXTRACT_LEN
+    cmp w24, #MAX_EXTRACT_SLOTS
     bge .L_ext_err_no_msg
 
     mov w25, #0
@@ -270,7 +294,9 @@ extract_message:
 
 .L_ext_char_done:
     strb w25, [x22, x24]
-    cbz w25, .L_ext_success
+    cbz w25, .L_ext_success      // Si llego '\0' (incluso en indice 100), es valido
+    cmp w24, #MAX_EXTRACT_LEN    // Ya leyo 100 chars no nulos y el 101 no fue '\0'
+    beq .L_ext_err_no_msg
     add w24, w24, #1
     b .L_ext_char_loop
 

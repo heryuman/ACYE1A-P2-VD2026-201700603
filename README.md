@@ -5,7 +5,85 @@
 **Repositorio:** `ACYE1A-P2-VD2026-201700603`  
 **Entorno de ejecución:** Linux AArch64 emulado con `qemu-aarch64` en Arch Linux
 
+
+- **Parte I — Manual de Usuario:** instalación, compilación, uso del menú, archivos de salida, orden recomendado y resolución de errores comunes.
+- **Parte II — Manual Técnico:** arquitectura modular, diagrama de flujo, estructura y validación del BMP de 24 bits, rutinas principales, fórmulas de punto fijo, esteganografía LSB y verificación numérica.
+
 ---
+
+## Índice
+
+- [Parte I: Manual de Usuario](#parte-i-manual-de-usuario)
+  - [1. Requisitos e Instalación](#1-requisitos-e-instalación)
+  - [2. Compilación y Ejecución](#2-compilación-y-ejecución)
+  - [3. Uso del Programa y Menú](#3-uso-del-programa-y-menú)
+  - [4. Archivos de Salida y Orden Recomendado](#4-archivos-de-salida-y-orden-recomendado)
+  - [5. Errores Comunes y Solución Rápida](#5-errores-comunes-y-solución-rápida)
+- [Parte II: Manual Técnico](#parte-ii-manual-técnico)
+  - [1. Arquitectura del Programa](#1-arquitectura-del-programa)
+  - [2. Flujo General del Programa (Diagrama de Flujo)](#2-flujo-general-del-programa-diagrama-de-flujo)
+  - [3. Formato de la Cabecera BMP de 24 Bits](#3-formato-de-la-cabecera-bmp-de-24-bits)
+  - [4. Rutinas Principales y Fórmulas de los Filtros](#4-rutinas-principales-y-fórmulas-de-los-filtros)
+  - [5. Esteganografía LSB (`stego.s`)](#5-esteganografía-lsb-stegos)
+  - [6. Pruebas y Verificación (Entero vs. Punto Flotante)](#6-pruebas-y-verificación-entero-vs-punto-flotante)
+
+---
+
+# Parte I: Manual de Usuario
+
+## 1. Requisitos e Instalación
+
+En **Arch Linux**, instala el ensamblador cruzado, el enlazador y el emulador de usuario AArch64:
+
+```bash
+sudo pacman -S aarch64-linux-gnu-binutils qemu-user make
+```
+
+La imagen de entrada debe ser un archivo **BMP de 24 bits sin compresión** (`BI_RGB`), con dimensiones mayores que 0 y firma `BM`.
+
+## 2. Compilación y Ejecución
+
+```bash
+# Compilar (los objetos y binarios se generan en out/)
+make
+
+# Ejecutar el programa bajo QEMU AArch64
+make run
+
+# Limpiar artefactos compilados
+make clean
+```
+
+## 3. Uso del Programa y Menú
+
+1. Al iniciar, ingresa la **ruta absoluta** del archivo BMP de entrada (debe iniciar con `/`, por ejemplo `/home/usuario/imagenes/Ejemplo1.bmp`).
+2. Una vez validada la cabecera, selecciona una opción del menú:
+
+| Opción | Acción | Archivo de salida |
+| :---: | :--- | :--- |
+| `1` | Aplicar filtro sepia | `salida_sepia.bmp` |
+| `2` | Aplicar escala de grises | `salida_grises.bmp` |
+| `3` | Aplicar negativo fotográfico | `salida_negativo.bmp` |
+| `4` | Ocultar mensaje ASCII (LSB) | `salida_estego.bmp` |
+| `5` | Extraer mensaje oculto (LSB) | Impresión en consola |
+| `6` | Salir del programa | — |
+
+## 4. Archivos de Salida y Orden Recomendado
+
+- El archivo BMP original **no se modifica**.
+- Si deseas combinar un filtro con esteganografía, **aplica primero el filtro** (opciones `1`, `2` o `3`) y **al final oculta el mensaje** (opción `4`), ya que recalcular los colores sobrescribe los bits LSB.
+- En las operaciones de filtros se muestra en consola el cálculo paso a paso del primer píxel; en la opción `4` se muestra el detalle bit a bit de la segunda letra.
+
+## 5. Errores Comunes y Solución Rápida
+
+- **Ruta relativa:** si escribes `imagen.bmp`, el programa rechaza la entrada y pide nuevamente la ruta absoluta.
+- **Cabecera inválida:** verifica que el archivo exista, tenga firma `BM`, sea de 24 bits y no use compresión.
+- **Capacidad insuficiente:** reduce la longitud del mensaje o usa una imagen con mayor área en píxeles.
+- **Sin mensaje válido al extraer:** ocurre si la imagen no contiene un terminador nulo (`0x00`) dentro del límite configurado de extracción.
+
+---
+
+# Parte II: Manual Técnico
 
 ## 1. Arquitectura del Programa
 
@@ -18,7 +96,7 @@ El proyecto está implementado íntegramente en lenguaje ensamblador **ARM64 (AA
 | `Makefile` | Automatiza el ensamblado (`aarch64-linux-gnu-as`), enlazado (`aarch64-linux-gnu-ld`) y ejecución en QEMU, colocando los binarios en `out/`. |
 | `main.s` | Punto de entrada (`_start`), lectura/validación inicial de ruta absoluta y bucle del menú principal. |
 | `data.s` | Declaración de cadenas, mensajes de error y búferes en `.bss` (`bmp_buffer` de 16 MB, `stego_msg_buf`, metadatos BMP). |
-| `utils.s` | Rutinas reutilizables de E/S por *syscalls* (`strlen`, `print_str`, `read_line`, `print_int`). |
+| `utils.s` | Rutinas reutilizables de E/S por *syscalls* (`strlen`, `print_str`, `read_line`, `print_int`, `print_bin8`). |
 | `bmp.s` | Apertura (`openat`), lectura (`read`), cierre (`close`), validación de cabecera BMP, cálculo de `stride`/`padding` y escritura (`bmp_save_file`). |
 | `filters.s` | Implementación de los filtros **Sepia**, **Escala de Grises** y **Negativo Fotográfico**, incluyendo la impresión paso a paso del primer píxel. |
 | `stego.s` | Codificación (`hide_message`) y decodificación (`extract_message`) por esteganografía LSB respetando el *padding* por fila. |
@@ -26,8 +104,8 @@ El proyecto está implementado íntegramente en lenguaje ensamblador **ARM64 (AA
 ---
 
 ## 2. Flujo General del Programa (Diagrama de Flujo)
-![alt text](img/Diagrama-flujo.png)
 
+![Diagrama de flujo del programa](img2/Diagrama-flujo.png)
 
 ---
 
@@ -96,9 +174,9 @@ Se guarda en `salida_negativo.bmp`.
 ## 5. Esteganografía LSB (`stego.s`)
 
 ### 5.1 Ocultación (`hide_message`)
-1. Lee el mensaje ASCII por teclado y reemplaza el salto de línea (`0x0A`) por el terminador nulo (`0x00`).
-2. Verifica que haya espacio suficiente:
-   $$(\text{longitud} + 1) \times 8 \le \text{ancho} \times \text{alto} \times 3$$
+1. Lee el mensaje ASCII por teclado y limpia saltos de línea/retorno de carro residuales antes del terminador nulo (`0x00`).
+2. Verifica que haya espacio suficiente considerando el *stride* y el alto de la imagen (incluyendo el byte nulo final):
+   $$(\text{longitud} + 1) \times 8 \le \text{stride} \times \text{alto} \times 8$$
 3. Para cada carácter (incluyendo el byte nulo `0x00` final), extrae cada bit del bit 0 al bit 7, limpia el LSB del siguiente byte de color (`AND 0xFE`) e inserta el bit (`OR bit`).
 4. Salta los bytes de `padding` al completar cada fila (`ancho * 3` bytes útiles).
 5. Guarda la imagen resultante en `salida_estego.bmp`.
@@ -107,7 +185,7 @@ Se guarda en `salida_negativo.bmp`.
 1. Recorre los bytes de color de la imagen exactamente igual que en `hide_message` (saltando `padding`).
 2. Lee bloques de 8 bytes, aísla el bit 0 con `AND 0x01`, lo desplaza con `LSL` y lo une con `OR` para reconstruir el byte ASCII.
 3. Si el byte reconstruido es `0x00`, detiene la lectura e imprime el mensaje.
-4. Si tras **100 caracteres** no aparece el byte nulo, informa que no existe un mensaje válido.
+4. Si tras **100 caracteres** no aparece el byte nulo en la ranura siguiente, informa que no existe un mensaje válido.
 
 ---
 
@@ -123,26 +201,3 @@ Se guarda en `salida_negativo.bmp`.
 | Grises $Y$ | $0.299(200)+0.587(150)+0.114(100)$ | $159.25 \approx 159$ | $(306\cdot 200+601\cdot 150+117\cdot 100+512)\gg 10$ | $159$ | $0$ |
 | Negativo $(R',G',B')$ | $(255-200,\ 255-150,\ 255-100)$ | $(55,\ 105,\ 155)$ | $(200\oplus 255,\ 150\oplus 255,\ 100\oplus 255)$ | $(55,\ 105,\ 155)$ | $0$ |
 
-### Casos de Prueba Verificados
-1. **Ruta relativa rechazada:** Al ingresar `imagen.bmp`, el programa muestra error y vuelve a solicitar ruta absoluta.
-2. **Archivo inexistente o inválido:** Se reporta error de apertura o cabecera (`BM`, `24 bpp`, compresión `0`).
-3. **Filtros sobre BMP de 24 bits:** Generan `salida_sepia.bmp`, `salida_grises.bmp` y `salida_negativo.bmp` abribles en visores estándar, imprimiendo el cálculo paso a paso del primer píxel.
-4. **Esteganografía LSB:** Se oculta un mensaje en `salida_estego.bmp` y se extrae de forma exacta hasta `\0`. Al intentar extraer de una imagen sin mensaje, se detiene correctamente a los 100 caracteres.
-
----
-
-## 7. Compilación y Ejecución
-
-```bash
-# Instalar dependencias en Arch Linux
-sudo pacman -S aarch64-linux-gnu-binutils qemu-user
-
-# Compilar (binarios generados en out/)
-make
-
-# Ejecutar con QEMU
-make run
-
-# Limpiar artefactos compilados
-make clean
-```

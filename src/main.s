@@ -1,7 +1,8 @@
 .section .text
 .global _start
-
+//.global _mainp2   // para llamada en C
 _start:
+//_mainp2:
     // Pedir ruta absoluta
     adrp x0, msg_prompt_path
     add x0, x0, :lo12:msg_prompt_path
@@ -23,6 +24,7 @@ _start:
     bl bmp_load_and_validate
     cmp x0, #0                   //  si retronó 0 es exito
     bne _start                   // si retornó -1 (error), volver a pedir la ruta
+   // bne _mainp2     // para llamada en C
 
 menu_loop:
     adrp x0, msg_menu
@@ -96,6 +98,7 @@ err_invalid_path:
     add x0, x0, :lo12:msg_err_path
     bl print_str
     b _start
+    //b _mainp2 // para llamada en C
 
 exit_prog:
     adrp x0, msg_bye
